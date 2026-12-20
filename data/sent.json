@@ -1,9 +1,5 @@
 {
   "sent": [
-    "ukra_zno_28944",
-    "biol_zno_26410",
-    "math_zno_25995",
-    "hist_zno_36451",
     "ukra_zno_28313",
     "hist_zno_36571",
     "math_zno_37353",
@@ -199,6 +195,10 @@
     "biol_zno_28763",
     "ukra_zno_25471",
     "math_zno_37172",
-    "hist_zno_36023"
+    "hist_zno_36023",
+    "math_zno_34384",
+    "biol_zno_34668",
+    "hist_zno_36419",
+    "ukra_zno_27619"
   ]
 }
