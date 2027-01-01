@@ -418,3 +418,14 @@ def test_whole_bank_fits_telegram_limits(monkeypatch, tmp_path, subject):
                 shown = re.sub(r"\\([_*\[\]()~`>#+\-=|{}.!\\])", r"\1", re.sub(r"(?<!\\)\*", "", p.get("caption") or p["text"]))
                 assert st.tg_len(shown) <= (1024 if "caption" in p else 4096), q["id"]
             assert not re.search(r"\\|\$\$|&\w+;", shown), (q["id"], shown)
+
+
+def test_shared_explanations_fit_the_quiz(monkeypatch, tmp_path):
+    """Every stored explanation belongs to a bank question and has no raw LaTeX."""
+    from pathlib import Path
+    import send_telegram as st
+    ids = {q["id"] for s in st.SUBJECTS
+           for q in json.loads(Path(f"bank/{s}.json").read_text(encoding="utf-8"))["questions"]}
+    for q_id, text in json.loads(st.EXPLANATIONS_PATH.read_text(encoding="utf-8")).items():
+        assert q_id in ids
+        assert st.to_text(text) and "\\" not in st.to_text(text), q_id

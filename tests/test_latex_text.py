@@ -19,6 +19,9 @@ from latex_text import latex_to_text
     (r"\(\left(-\infty;\ \frac 32\right)\)", "(-∞; 3/2)"),
     (r"\(S=\mathop{\int}\limits_0^1 2^x dx\)", "S=∫₀¹ 2ˣ dx"),
     (r"\(2\sin^2 x\cos^2 x\)", "2sin² x cos² x"),
+    (r"\(\sin\frac{3\pi}{2}=-1\)", "sin(3π/2)=-1"),
+    (r"\(x=\pi+2\pi k\)", "x=π+2πk"),
+    (r"\(\log_{0{,}7}0{,}7\)", "log₀,₇ 0,7"),
     (r"точка \(A\) , яка", "точка A, яка"),
     ("ціна $5 і {дужки}", "ціна $5 і {дужки}"),       # no formula: untouched
 ])

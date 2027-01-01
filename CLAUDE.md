@@ -25,7 +25,7 @@ scripts/
 
 bank/{subject}.json       ← question banks (math, ukrainian, history, biology)
 data/sent.json            ← rolling window of last 1200 sent question IDs
-data/explanations.json    ← optional {question id: explanation}, shared with the mobile app
+data/explanations.json    ← {question id: explanation}, LaTeX in \( \); shared with the mobile app
 ```
 
 ## Data schema

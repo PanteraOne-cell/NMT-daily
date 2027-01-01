@@ -99,7 +99,8 @@ class _Parser:
         out = f"{top}/{bottom}"
         if re.search(r"\d$", before) and re.fullmatch(r"\d+/\d+", out):
             return f" {out}"                       # mixed number: 1 2/5
-        if self._followed_by_operand() or re.search(r"[₀-₉]\s*$", before):
+        if self._followed_by_operand() or re.search(
+                r"([₀-₉]|sin|cos|tg|ln|lg)\s*$", before):
             return f"({out})"                      # (2/3)x, not 2/3x; log₅(5/7)
         return out
 
@@ -194,6 +195,8 @@ def _tidy(formula: str) -> str:
     formula = re.sub(r"\s*([≤≥<>≠≈])\s*", r" \1 ", formula)
     formula = re.sub(r"(∠|△) ", r"\1", formula)
     formula = re.sub(r" ?· ?", "·", formula)
+    formula = re.sub(r"(sin|cos|tg|ln|lg|log[₀-₉,]+)(?=[0-9a-zα-ω√])", r"\1 ", formula)
+    formula = re.sub(r"π (?=[a-z](?![a-z]))", "π", formula)     # "\\pi k" needs its space only in LaTeX
     return formula.strip()
 
 
