@@ -35,8 +35,15 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install -r requirements.txt
+          pip install -r requirements.txt pillow
           npm ci --prefix mobile
+
+      - name: Cache question pictures
+        uses: actions/cache@v4
+        with:
+          path: mobile/images
+          key: question-images-${{ hashFiles('bank/*.json', 'mobile/content/nmt.json') }}
+          restore-keys: question-images-
 
       - name: Test
         working-directory: mobile
@@ -44,9 +51,7 @@ jobs:
 
       - name: Build APK
         working-directory: mobile
-        env:
-          VERSION_CODE: ${{ github.run_number }}
-        run: npm run apk
+        run: VERSION_CODE=$((100 + GITHUB_RUN_NUMBER)) npm run apk
 
       - uses: actions/upload-artifact@v4
         with:

@@ -20,3 +20,19 @@ export function rich(text) {
   }
   return out + esc(text.slice(last));
 }
+
+const unescape = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+
+/**
+ * Past NMT papers are stored as HTML cut down by scripts/import_nmt.py to a few tags
+ * without attributes and <img src>. Typesets formulas and points images to bundled files.
+ */
+export function richHtml(html, imageUrl, { zoom = true } = {}) {
+  return html
+    .replace(MATH, (_, inline, block, gather) => renderMath(unescape(inline ?? block ?? gather), inline === undefined))
+    .replace(/<img src="([^"]+)">/g, (_, url) => (
+      `<img src="${imageUrl(url)}" alt="Зображення до питання" data-fallback${zoom ? ' data-do="zoom"' : ''}>`))
+    .replace(/<table>/g, '<div class="table"><table>')
+    .replace(/<\/table>/g, '</table></div>')
+    .replace(/\n/g, '<br>');
+}

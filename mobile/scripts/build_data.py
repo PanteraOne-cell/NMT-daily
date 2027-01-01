@@ -1,8 +1,11 @@
-"""Builds src/questions.json for the mobile app from bank/*.json.
+"""Builds src/questions.json for the mobile app.
 
-Uses the bot's own cleaning and filtering rules, plus stricter checks for
-questions that make no sense without a picture the bank does not have.
+Sources: the bot's bank/*.json, past NMT papers from content/nmt.json and our own
+explanations from content/explanations/*.json. Bank questions go through the bot's
+cleaning and filtering rules, plus stricter checks for questions that make no sense
+without a picture or formatting the bank does not have.
 """
+import html
 import json
 import re
 import sys
@@ -14,7 +17,8 @@ sys.path.insert(0, str(ROOT))
 from send_telegram import NEEDS_IMAGE_KW, _has_image_options, clean  # noqa: E402
 from subjects import SUBJECT_NAMES  # noqa: E402
 
-OUT = Path(__file__).resolve().parents[1] / "src" / "questions.json"
+MOBILE = Path(__file__).resolve().parents[1]
+OUT = MOBILE / "src" / "questions.json"
 
 MISSING_IMAGE_KW = [*NEEDS_IMAGE_KW, "зображен", "на малюнку", "картосхем", "світлин"]
 LETTERS = set("АБВГД")
@@ -45,6 +49,7 @@ def convert(q: dict) -> dict:
     options = [(k, tidy(v)) for k, v in q["options"].items() if v != "—"]
     out = {
         "id": q["id"],
+        "type": "single",
         "topic": q.get("topic") or "Загальне",
         "text": tidy(q["text"]),
         "options": [v for _, v in options],
@@ -56,13 +61,46 @@ def convert(q: dict) -> dict:
     return out
 
 
+def fingerprint(q: dict) -> str:
+    """Same question, whatever its id or formatting."""
+    parts = [q["text"], *q.get("options", [])]
+    text = html.unescape(re.sub(r"<[^>]+>", "", " ".join(parts)))
+    return re.sub(r"\W+", "", text).lower()
+
+
 def build() -> dict:
-    subjects = []
+    nmt = json.loads((MOBILE / "content" / "nmt.json").read_text(encoding="utf-8"))
+    explanations = {}
+    for file in sorted((MOBILE / "content" / "explanations").glob("*.json")):
+        explanations.update(json.loads(file.read_text(encoding="utf-8")))
+
+    subjects, renamed = [], {}
     for key, name in SUBJECT_NAMES.items():
         bank = json.loads((ROOT / "bank" / f"{key}.json").read_text(encoding="utf-8"))
-        questions = [convert(q) for q in bank["questions"] if is_usable(q, key)]
-        subjects.append({"key": key, "name": name, "questions": questions})
-    return {"subjects": subjects}
+        questions = {q["id"]: convert(q) for q in bank["questions"] if is_usable(q, key)}
+        by_text = {}
+        for q in questions.values():
+            if "image" not in q:
+                by_text.setdefault(fingerprint(q), q["id"])
+        # A past paper's version wins: it keeps the formatting and every picture.
+        # It takes over the bank's id, so answers people already gave still count.
+        for q in nmt["questions"]:
+            if q["subject"] != key:
+                continue
+            q = {k: v for k, v in q.items() if k != "subject"}
+            if q["id"] not in questions and "<img" not in json.dumps(q):
+                twin = by_text.get(fingerprint(q))
+                if twin and questions[twin].get("type", "single") == q["type"]:
+                    renamed[q["id"]] = twin
+                    q["id"] = twin
+            questions[q["id"]] = q
+        for q in questions.values():
+            if q["id"] in explanations:
+                q["explanation"] = explanations[q["id"]]
+        subjects.append({"key": key, "name": name, "questions": list(questions.values())})
+
+    tests = [{**t, "questions": [renamed.get(i, i) for i in t["questions"]]} for t in nmt["tests"]]
+    return {"subjects": subjects, "tests": tests}
 
 
 if __name__ == "__main__":
