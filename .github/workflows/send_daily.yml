@@ -5,6 +5,10 @@ on:
     - cron: '0 * * * *'  # кожної години
   workflow_dispatch:
 
+# Two runs at once would pick the same questions and clash on data/sent.json
+concurrency:
+  group: send-daily
+
 jobs:
   send:
     runs-on: ubuntu-latest
@@ -34,10 +38,12 @@ jobs:
         run: python send_telegram.py
 
       - name: Persist sent history
+        if: ${{ !cancelled() }}  # questions sent before a failure must be remembered too
         run: |
           git config user.name "nmt-daily-bot"
           git config user.email "bot@nmt-daily"
           git add data/sent.json
           git diff --staged --quiet || \
             git commit -m "chore: update sent history [skip ci]"
+          git pull --rebase
           git push

@@ -9,6 +9,8 @@ Telegram bot that sends NMT/ZNO exam questions daily. One question per subject (
 ```
 send_telegram.py          ← main entry point, runs on every workflow trigger
 subjects.py               ← canonical subject registry (names, emojis, topic keywords)
+latex_text.py             ← LaTeX → Unicode text (formulas in math questions)
+question_filter.py        ← is_answerable(): which bank questions the bot may send
 check_bank.py             ← bank health report (informational, always exit 0)
 parse_pdf.py              ← offline PDF → JSON bank converter (requires pymupdf)
 
@@ -22,7 +24,8 @@ scripts/
   trigger_workflow.py     ← dispatches GitHub Actions workflow via API
 
 bank/{subject}.json       ← question banks (math, ukrainian, history, biology)
-data/sent.json            ← rolling window of last 200 sent question IDs
+data/sent.json            ← rolling window of last 1200 sent question IDs
+data/explanations.json    ← optional {question id: explanation}, shared with the mobile app
 ```
 
 ## Data schema
@@ -60,7 +63,7 @@ Key invariants:
 ```json
 {"sent": ["math_zno_12345", "biol_zno_67890", ...]}
 ```
-Rolling list capped at 200 entries. `load_question()` prefers questions NOT in this list.
+Rolling list capped at 1200 entries. `load_question()` prefers questions NOT in this list.
 
 ## Subject registry (`subjects.py`)
 
@@ -75,23 +78,24 @@ detect_topic(text, subject) → str  # returns topic name or "Загальне"
 
 `detect_topic` uses first-match on keyword substrings (lowercase). Order matters — more specific topics should come after general ones that share keywords.
 
-## Question filtering (`send_telegram.py`)
+## Question filtering (`question_filter.py`)
 
-`load_question(subject)` rejects:
-1. `answer` not in `options`
+`is_answerable(q, subject)` rejects:
+1. `answer` missing from `options`, or pointing at the `"—"` placeholder
 2. Any option value is an image URL (bot can't display them)
-3. Text contains image-reference keywords (`NEEDS_IMAGE_KW`) AND `image` field is absent
-
-Image-reference keywords: `"на рисунку"`, `"на фото"`, `"позначено буквою"`, `"зображено"`, `"зображення"`, `"на діаграмі"`, `"на карті"`, `"на схемі"`.
+3. Ukrainian questions about bold/underlined letters (the bank has plain text only)
+4. Without an image: options that are bare letters (А, Б, В…), or text with a `NEEDS_IMAGE_KW` keyword
 
 ## Send flow
 
 Per trigger: 4 questions (one per subject, random order) × N chats.
 
 For each question:
-1. `sendPhoto` (with caption) if `image` field exists, else `sendMessage`
-2. `sendPoll` (quiz type, anonymous, correct answer marked, reply_to step 1)
-3. `_save_sent()` — appends ID to `data/sent.json`
+1. `sendPhoto` (with caption) if an image exists, else `sendMessage`. A caption over 1024 characters is rejected by Telegram, so the text then goes in a separate `sendMessage`
+2. `sendPoll` (quiz, anonymous, replies to the question). If any option is over 100 characters, all options are listed in the message and the poll shows letters
+3. Explanation, if there is one: inside the quiz up to 200 characters, otherwise a spoiler message
+
+Failures: a chat or subject that fails does not stop the others; a question rejected in every chat is replaced (3 attempts). The run fails only if a subject reached no chat. `sent.json` is committed even then. Chats are logged by number, never by ID, because Actions logs of this public repo are public.
 
 ## GitHub Actions workflows
 
@@ -111,7 +115,7 @@ Required GitHub Secrets: `BOT_TOKEN`, `CHAT_IDS` (comma-separated).
 
 ```bash
 pip install pytest pyyaml
-pytest                  # runs all 85 tests
+pytest                  # runs all tests
 pytest tests/test_send_telegram.py -v   # specific file
 ```
 
@@ -146,7 +150,7 @@ python parse_pdf.py --pdf exam.pdf --answers answers.pdf --subject math --year 2
 ## Known design decisions
 
 - **Double `html.unescape`** in `clean()`: intentional — some source data has double-encoded HTML entities (e.g., `&amp;lt;` → `&lt;` → `<`)
-- **`SENT_WINDOW = 200`**: rolling window prevents repeat questions while keeping file size constant
+- **`SENT_WINDOW = 1200`**: rolling window prevents repeat questions while keeping file size constant
 - **Atomic writes** (`os.replace` on `.tmp`): prevents partial bank corruption if process is killed mid-write
 - **`detect_topic` order sensitivity**: first-match design means more general keywords (e.g., "функці") will shadow specific ones if they appear earlier in the list. When adding topics, put more specific topics first or ensure their keywords are unambiguous
 - **`parse_question.py` answer regex** only matches `[a-e]` lowercase Latin + Cyrillic — uppercase Latin (A,B,C,D,E) as answer values in HTML are not supported
