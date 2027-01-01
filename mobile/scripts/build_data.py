@@ -1,7 +1,7 @@
 """Builds src/questions.json for the mobile app.
 
 Sources: the bot's bank/*.json, past NMT papers from content/nmt.json and our own
-explanations from content/explanations/*.json. Bank questions go through the bot's
+explanations from data/explanations.json. Bank questions go through the bot's
 cleaning and filtering rules, plus stricter checks for questions that make no sense
 without a picture or formatting the bank does not have.
 """
@@ -70,9 +70,8 @@ def fingerprint(q: dict) -> str:
 
 def build() -> dict:
     nmt = json.loads((MOBILE / "content" / "nmt.json").read_text(encoding="utf-8"))
-    explanations = {}
-    for file in sorted((MOBILE / "content" / "explanations").glob("*.json")):
-        explanations.update(json.loads(file.read_text(encoding="utf-8")))
+    # Shared with the bot: question id -> Ukrainian text with formulas in \( \)
+    explanations = json.loads((ROOT / "data" / "explanations.json").read_text(encoding="utf-8"))
 
     subjects, renamed = [], {}
     for key, name in SUBJECT_NAMES.items():

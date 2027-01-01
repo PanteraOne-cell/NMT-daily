@@ -23,6 +23,7 @@ scripts/
 
 bank/{subject}.json       ← question banks (math, ukrainian, history, biology)
 data/sent.json            ← rolling window of last 200 sent question IDs
+data/explanations.json    ← question id → explanation, Ukrainian with LaTeX in \( \); shared by app and bot
 mobile/                   ← Android app (Capacitor, vanilla JS), see mobile/README.md
 ```
 

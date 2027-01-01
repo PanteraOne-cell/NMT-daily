@@ -30,7 +30,7 @@ Workflow `mobile_apk.yml` збирає APK на GitHub і додає його д
 
 ```
 content/nmt.json        минулі тести НМТ, їх імпортує scripts/import_nmt.py
-content/explanations/   власні пояснення: id питання → текст із формулами
+../data/explanations.json  власні пояснення, спільні з ботом: id питання → текст із формулами \( \)
 scripts/build_data.py   bank + content → src/questions.json
 scripts/fetch_images.py зображення → images/ (не в репозиторії, кешуються в CI)
 src/logic.js            вибір питань, статистика, стан (без DOM, покрито тестами)
