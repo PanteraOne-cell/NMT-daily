@@ -6,6 +6,8 @@ Telegram-бот, що щогодини надсилає питання зі шк
 
 Працює повністю на **GitHub Actions** — сервер не потрібен.
 
+Є також **Android-застосунок** із тими самими питаннями: [mobile/README.md](mobile/README.md).
+
 ---
 
 ## Як це працює
@@ -64,6 +66,7 @@ pytest
 send_telegram.py     — головний скрипт
 subjects.py          — реєстр предметів і тем
 bank/{subject}.json  — банки питань
+mobile/              — Android-застосунок
 data/sent.json       — журнал надісланих питань
 scripts/backfill.py  — поповнення банку (zno.osvita.ua)
 parse_pdf.py         — імпорт питань з PDF-файлів НМТ
