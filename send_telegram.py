@@ -9,6 +9,9 @@ import requests
 from pathlib import Path
 from dotenv import load_dotenv
 
+from latex_text import latex_to_text
+from question_filter import NEEDS_IMAGE_KW, PLACEHOLDER, is_answerable  # noqa: F401
+from question_filter import has_image_options as _has_image_options  # noqa: F401
 from subjects import SUBJECT_NAMES, SUBJECT_EMOJIS
 
 load_dotenv()
@@ -25,13 +28,19 @@ CHAT_IDS = [cid.strip() for cid in os.getenv("CHAT_IDS", "").split(",") if cid.s
 
 SUBJECTS = list(SUBJECT_NAMES.keys())
 
-NEEDS_IMAGE_KW = [
-    "на рисунку", "на фото", "позначено буквою",
-    "зображено", "зображення", "на діаграмі", "на карті", "на схемі",
-]
+SENT_PATH         = Path("data/sent.json")
+EXPLANATIONS_PATH = Path("data/explanations.json")
+# All subjects share the window: 1200 is about 300 questions per subject
+SENT_WINDOW = 1200
 
-SENT_PATH   = Path("data/sent.json")
-SENT_WINDOW = 200
+# Telegram limits, counted in UTF-16 units
+CAPTION_LIMIT     = 1024
+OPTION_LIMIT      = 100
+EXPLANATION_LIMIT = 200
+
+OPTION_LETTERS = "АБВГД"
+# How many different questions to try when Telegram rejects one in every chat
+QUESTION_ATTEMPTS = 3
 
 
 def clean(text: str) -> str:
@@ -42,21 +51,16 @@ def clean(text: str) -> str:
     return text
 
 
-def truncate(text: str, limit: int) -> str:
-    text = str(text)
-    return text if len(text) <= limit else text[: limit - 1] + "…"
+def tg_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
 
 
-def strip_latex(text: str) -> str:
-    # LaTeX inline math uses \( ... \) where \( is TWO chars: backslash + paren.
-    # In regex:  \\\(  matches literal \(  ;  \\\)  matches literal \)
-    text = re.sub(r'\\\(\\frac\{([^}]+)\}\{([^}]+)\}\\\)', r'\1/\2', text)
-    text = re.sub(r'\\\((\d+)\\circ\\\)',                   r'\1°',   text)
-    text = re.sub(r'\\\(\\sqrt\{([^}]+)\}\\\)',             r'√\1',   text)
-    text = text.replace('\\(\\pi\\)', 'π')
-    text = re.sub(r'\\\(([^)]+)\^\{?2\}?\\\)',              r'\1²',   text)
-    text = re.sub(r'\\\(([^)]+)\^\{?3\}?\\\)',              r'\1³',   text)
-    text = re.sub(r'\\\(|\\\)',                             '',       text)
+def to_text(text: str) -> str:
+    """Bank text as a reader should see it: no HTML entities, no LaTeX."""
+    text = latex_to_text(clean(text))
+    text = re.sub(r"[ \t]+", " ", text).strip()
+    if re.search(r"\bI\. .*\bII\. ", text, re.DOTALL):
+        text = re.sub(r"\s+(?=(?:I{1,3}|IV|V)\. )", "\n", text)   # statements I, II, III
     return text
 
 
@@ -84,31 +88,13 @@ def _save_sent(q_id: str) -> None:
 
 # ── core helpers ──────────────────────────────────────────────────────────────
 
-_IMAGE_OPT_PAT = re.compile(r'^https?://|^/doc/images', re.IGNORECASE)
-
-
-def _has_image_options(q: dict) -> bool:
-    """True when answer options are image URLs, not displayable text."""
-    return any(_IMAGE_OPT_PAT.match(str(v)) for v in q.get("options", {}).values())
-
-
 def load_question(subject: str) -> dict:
     path = Path(f"bank/{subject}.json")
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
     questions = data["questions"] if isinstance(data, dict) else data
 
-    def is_valid(q: dict) -> bool:
-        if q.get("answer") not in q.get("options", {}):
-            return False
-        if _has_image_options(q):
-            return False
-        text_lower = q.get("text", "").lower()
-        needs_image = any(kw in text_lower for kw in NEEDS_IMAGE_KW)
-        has_image = bool(q.get("image_url") or q.get("image"))
-        return not (needs_image and not has_image)
-
-    valid = [q for q in questions if is_valid(q)]
+    valid = [q for q in questions if is_answerable(q, subject)]
     if not valid:
         raise ValueError(f"No valid questions in {subject}")
 
@@ -135,6 +121,11 @@ def _post(endpoint: str, **kwargs) -> requests.Response:
             log.warning("[%s] rate-limited, retry in %ds", endpoint, retry_after)
             time.sleep(retry_after)
             continue
+        if resp.status_code >= 500 and attempt < 2:
+            log.warning("[%s] Telegram %s, retry in %ds", endpoint, resp.status_code, delay)
+            time.sleep(delay)
+            delay *= 2
+            continue
         if not resp.ok:
             log.error("Telegram error %s: %s %s", endpoint, resp.status_code, resp.text)
         resp.raise_for_status()
@@ -143,46 +134,122 @@ def _post(endpoint: str, **kwargs) -> requests.Response:
     return resp
 
 
+def load_explanation(q: dict) -> str:
+    """Explanation from the shared file, or the one stored with the question."""
+    shared = {}
+    if EXPLANATIONS_PATH.exists():
+        shared = json.loads(EXPLANATIONS_PATH.read_text(encoding="utf-8"))
+    return to_text(shared.get(q.get("id")) or q.get("explanation") or "")
+
+
+def _message_id(resp: requests.Response) -> int:
+    return resp.json()["result"]["message_id"]
+
+
+def _send_text(chat_id: str, text: str, **extra) -> int:
+    return _message_id(_post("sendMessage", json={
+        "chat_id":              chat_id,
+        "text":                 text,
+        "parse_mode":           "MarkdownV2",
+        "link_preview_options": {"is_disabled": True},
+        **extra,
+    }))
+
+
 def send_to(chat_id: str, subject: str, q: dict):
-    emoji = SUBJECT_EMOJIS.get(subject, "")
-    name = SUBJECT_NAMES.get(subject, subject)
-    label = f"{emoji} {name}"
-    image_url = q.get("image")
-    question_text = _escape_md(strip_latex(clean(q["text"])))
+    label = f"{SUBJECT_EMOJIS.get(subject, '')} {SUBJECT_NAMES.get(subject, subject)}"
+    header = f"*{_escape_md(label)}*"
+    image_url = q.get("image") or q.get("image_url")
 
-    # Step 1 — context message (photo or plain text)
-    if image_url:
-        caption = f"{_escape_md(label)}\n\n❓ {question_text}"
-        resp = _post("sendPhoto", json={
-            "chat_id":    chat_id,
-            "photo":      image_url,
-            "caption":    caption,
-            "parse_mode": "MarkdownV2",
-        })
-    else:
-        text = f"{_escape_md(label)}\n\n❓ {question_text}"
-        resp = _post("sendMessage", json={
-            "chat_id":    chat_id,
-            "text":       text,
-            "parse_mode": "MarkdownV2",
-        })
-    reply_message_id = resp.json()["result"]["message_id"]
-
-    # Step 2 — quiz poll (filter "—" placeholders, recompute correct index)
-    pairs = [(k, v) for k, v in q["options"].items() if v != "—"]
-    options = [{"text": strip_latex(clean(v))[:100]} for _, v in pairs]
+    pairs = [(k, to_text(v)) for k, v in q["options"].items() if v != PLACEHOLDER]
+    options = [v for _, v in pairs]
     correct_option_id = [k for k, _ in pairs].index(q["answer"])
-    _post("sendPoll", json={
-        "chat_id":             chat_id,
-        "question":            "Оберіть правильну відповідь:",
-        "options":             options,
-        "type":                "quiz",
-        "correct_option_id":   correct_option_id,
-        "is_anonymous":        True,
-        "reply_to_message_id": reply_message_id,
-    })
 
-    _save_sent(q.get("id", ""))
+    body = f"❓ {to_text(q['text'])}"
+    if any(tg_len(o) > OPTION_LIMIT for o in options):
+        # Too long for poll buttons: full answers go in the message, letters in the poll
+        letters = OPTION_LETTERS[:len(options)]
+        body += "\n\n" + "\n\n".join(f"{ltr}) {o}" for ltr, o in zip(letters, options))
+        options = list(letters)
+
+    explanation = load_explanation(q)
+    sent_ids: list[int] = []
+    try:
+        # Step 1 — the question
+        text = f"{header}\n\n{_escape_md(body)}"
+        if image_url:
+            fits = tg_len(f"{label}\n\n{body}") <= CAPTION_LIMIT
+            sent_ids.append(_message_id(_post("sendPhoto", json={
+                "chat_id":    chat_id,
+                "photo":      image_url,
+                "caption":    text if fits else header,
+                "parse_mode": "MarkdownV2",
+            })))
+            if not fits:
+                sent_ids.append(_send_text(chat_id, _escape_md(body)))
+        else:
+            sent_ids.append(_send_text(chat_id, text))
+
+        # Step 2 — the quiz
+        poll = {
+            "chat_id":           chat_id,
+            "question":          "Оберіть правильну відповідь:",
+            "options":           [{"text": o} for o in options],
+            "type":              "quiz",
+            "correct_option_id": correct_option_id,
+            "is_anonymous":      True,
+            "reply_parameters":  {"message_id": sent_ids[-1]},
+        }
+        if explanation and tg_len(explanation) <= EXPLANATION_LIMIT:
+            poll["explanation"] = re.sub(r"\s*\n\s*", " ", explanation)
+        poll_id = _message_id(_post("sendPoll", json=poll))
+    except Exception:
+        _delete_messages(chat_id, sent_ids)   # a question without its quiz is useless
+        raise
+
+    # Step 3 — an explanation too long for the quiz goes under a spoiler
+    if explanation and "explanation" not in poll:
+        try:
+            _send_text(
+                chat_id,
+                f"💡 Пояснення: ||{_escape_md(explanation)}||",
+                reply_parameters={"message_id": poll_id},
+                disable_notification=True,
+            )
+        except requests.RequestException:
+            log.warning("Explanation for %s was not sent", q.get("id"))
+
+
+def _delete_messages(chat_id: str, message_ids: list[int]) -> None:
+    for message_id in message_ids:
+        try:
+            _post("deleteMessage", json={"chat_id": chat_id, "message_id": message_id})
+        except requests.RequestException:
+            log.warning("Could not delete an unfinished question")
+
+
+def send_subject(subject: str) -> bool:
+    """Send one question to every chat. True if at least one chat received it."""
+    for _ in range(QUESTION_ATTEMPTS):
+        q = load_question(subject)
+        delivered = 0
+        for i, chat_id in enumerate(CHAT_IDS, start=1):
+            if i > 1:
+                time.sleep(1)
+            # Chats are logged by number: Actions logs of a public repo are public
+            try:
+                send_to(chat_id, subject, q)
+            except requests.RequestException as exc:
+                status = getattr(exc.response, "status_code", None) or type(exc).__name__
+                log.error("FAILED [chat %d]: %s %s (%s)", i, subject, q.get("id"), status)
+                continue
+            delivered += 1
+            log.info("OK [chat %d]: %s %s", i, subject, q.get("id"))
+        # Also remembers a rejected question, so that the next attempt picks another one
+        _save_sent(q.get("id", ""))
+        if delivered:
+            return True
+    return False
 
 
 def main():
@@ -194,14 +261,18 @@ def main():
     subjects = list(SUBJECTS)
     random.shuffle(subjects)
 
+    failed = []
     for subject in subjects:
-        q = load_question(subject)
-        for i, chat_id in enumerate(CHAT_IDS):
-            if i > 0:
-                time.sleep(1)
-            send_to(chat_id, subject, q)
-            log.info("OK [%s]: %s", chat_id, subject)
+        try:
+            delivered = send_subject(subject)
+        except (OSError, ValueError, KeyError) as exc:      # unreadable or empty bank
+            log.error("FAILED %s: %s", subject, exc)
+            delivered = False
+        if not delivered:
+            failed.append(subject)
         time.sleep(2)
+    if failed:
+        raise SystemExit(f"Not sent: {', '.join(failed)}")
 
 
 if __name__ == "__main__":

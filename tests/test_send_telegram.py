@@ -180,7 +180,7 @@ def test_send_to_no_image(monkeypatch, tmp_path):
     assert poll["type"] == "quiz"
     assert poll["is_anonymous"] is True
     assert poll["correct_option_id"] == 2   # "C" is index 2 of A-E
-    assert poll["reply_to_message_id"] == 42
+    assert poll["reply_parameters"] == {"message_id": 42}
 
 
 def test_send_to_with_image(monkeypatch, tmp_path):
@@ -202,7 +202,7 @@ def test_send_to_with_image(monkeypatch, tmp_path):
     assert "caption" in photo
     assert photo["parse_mode"] == "MarkdownV2"
     assert "Що зображено на рисунку" in photo["caption"]
-    assert calls[1][1]["reply_to_message_id"] == 42
+    assert calls[1][1]["reply_parameters"] == {"message_id": 42}
 
 
 def test_send_to_filters_placeholder_options(monkeypatch, tmp_path):
@@ -287,3 +287,145 @@ def test_main_4_subjects_all_chats(monkeypatch, tmp_path):
 
     chat_ids_polled = {p["chat_id"] for _, p in poll_calls}
     assert chat_ids_polled == {"chat1", "chat2"}, "both chats must receive polls"
+
+
+# ── limits, failures, explanations ────────────────────────────────────────────
+
+def _q(**kw):
+    return {"id": "x1", "text": "Питання?", "options": {"A": "так", "B": "ні"}, "answer": "B", **kw}
+
+
+def test_long_caption_moves_text_to_its_own_message(monkeypatch, tmp_path):
+    """Telegram rejects captions over 1024 characters; the poll must reply to the text."""
+    st, calls = _make_mock(monkeypatch, tmp_path)
+    st.send_to("@c", "ukrainian", _q(text="а" * 1100, image="https://e.com/1.png"))
+
+    assert [ep for ep, _ in calls] == ["sendPhoto", "sendMessage", "sendPoll"]
+    assert len(calls[0][1]["caption"]) < 100
+    assert "а" * 1100 in calls[1][1]["text"]
+
+
+def test_long_options_are_listed_in_message(monkeypatch, tmp_path):
+    st, calls = _make_mock(monkeypatch, tmp_path)
+    st.send_to("@c", "history", _q(options={"A": "коротка", "B": "д" * 150, "C": "—"}))
+
+    assert "д" * 150 in calls[0][1]["text"]
+    assert [o["text"] for o in calls[1][1]["options"]] == ["А", "Б"]
+    assert calls[1][1]["correct_option_id"] == 1
+
+
+def test_short_explanation_goes_into_quiz(monkeypatch, tmp_path):
+    st, calls = _make_mock(monkeypatch, tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "explanations.json").write_text('{"x1": "Бо так"}', encoding="utf-8")
+    st.send_to("@c", "math", _q())
+
+    assert calls[-1][0] == "sendPoll"
+    assert calls[-1][1]["explanation"] == "Бо так"
+
+
+def test_long_explanation_is_a_spoiler(monkeypatch, tmp_path):
+    st, calls = _make_mock(monkeypatch, tmp_path)
+    monkeypatch.chdir(tmp_path)
+    st.send_to("@c", "math", _q(explanation="я" * 300))
+
+    assert [ep for ep, _ in calls] == ["sendMessage", "sendPoll", "sendMessage"]
+    assert "explanation" not in calls[1][1]
+    assert "||" + "я" * 300 + "||" in calls[2][1]["text"]
+
+
+def _failing_env(monkeypatch, tmp_path, fails):
+    """main() environment where `fails(endpoint, payload)` decides what Telegram rejects."""
+    import requests
+    import send_telegram as st
+
+    (tmp_path / "bank").mkdir()
+    for subj in st.SUBJECTS:
+        qs = [_q(id=f"{subj}_{i}", text=f"{subj} {i}") for i in range(3)]
+        (tmp_path / "bank" / f"{subj}.json").write_text(json.dumps({"questions": qs}), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    calls = []
+
+    class MockResp:
+        def json(self): return {"result": {"message_id": 1}}
+
+    def post(endpoint, **kw):
+        calls.append((endpoint, kw["json"]))
+        if fails(endpoint, kw["json"]):
+            raise requests.HTTPError("400")
+        return MockResp()
+
+    monkeypatch.setattr(st, "_post", post)
+    monkeypatch.setattr(st, "CHAT_IDS", ["chat1", "chat2"])
+    monkeypatch.setattr(st.time, "sleep", lambda _: None)
+    return st, calls
+
+
+def test_one_broken_chat_does_not_stop_the_rest(monkeypatch, tmp_path):
+    st, calls = _failing_env(monkeypatch, tmp_path, lambda ep, p: p["chat_id"] == "chat1")
+    st.main()
+    assert sum(ep == "sendPoll" and p["chat_id"] == "chat2" for ep, p in calls) == 4
+
+
+def test_broken_subject_does_not_stop_the_rest(monkeypatch, tmp_path):
+    """Every question of one subject is rejected: others are sent, the run is marked failed."""
+    st, calls = _failing_env(
+        monkeypatch, tmp_path, lambda ep, p: ep == "sendMessage" and "math" in p["text"])
+    with pytest.raises(SystemExit, match="math"):
+        st.main()
+    assert sum(ep == "sendPoll" for ep, _ in calls) == 6     # 3 subjects × 2 chats
+    sent = json.loads((tmp_path / "data" / "sent.json").read_text(encoding="utf-8"))["sent"]
+    assert sum(s.startswith("math") for s in sent) == 3, "each attempt tries another question"
+
+
+def test_question_is_deleted_when_its_poll_fails(monkeypatch, tmp_path):
+    st, calls = _failing_env(monkeypatch, tmp_path, lambda ep, p: ep == "sendPoll")
+    with pytest.raises(SystemExit):
+        st.main()
+    count = [ep for ep, _ in calls].count
+    assert count("deleteMessage") == count("sendMessage") > 0
+
+
+def test_chat_ids_are_not_logged(monkeypatch, tmp_path, caplog):
+    st, _ = _failing_env(monkeypatch, tmp_path, lambda ep, p: p["chat_id"] == "chat1")
+    with caplog.at_level("INFO"):
+        st.main()
+    assert "chat1" not in caplog.text and "chat2" not in caplog.text
+
+
+@pytest.mark.parametrize("subject", ["math", "ukrainian", "history", "biology"])
+def test_whole_bank_fits_telegram_limits(monkeypatch, tmp_path, subject):
+    """Every question the bot may pick is within Telegram's limits and has no raw LaTeX."""
+    import re
+    from pathlib import Path
+    from question_filter import is_answerable
+    st, calls = _make_mock(monkeypatch, tmp_path)
+    bank = json.loads(Path(f"bank/{subject}.json").read_text(encoding="utf-8"))["questions"]
+    usable = [q for q in bank if is_answerable(q, subject)]
+    assert len(usable) > 300
+
+    for q in usable:
+        calls.clear()
+        st.send_to("@c", subject, q)
+        for endpoint, p in calls:
+            if endpoint == "sendPoll":
+                texts = [o["text"] for o in p["options"]]
+                assert 2 <= len(texts) <= 12, q["id"]
+                assert all(0 < st.tg_len(t) <= 100 for t in texts), q["id"]
+                shown = " ".join(texts)
+            else:
+                shown = re.sub(r"\\([_*\[\]()~`>#+\-=|{}.!\\])", r"\1", re.sub(r"(?<!\\)\*", "", p.get("caption") or p["text"]))
+                assert st.tg_len(shown) <= (1024 if "caption" in p else 4096), q["id"]
+            assert not re.search(r"\\|\$\$|&\w+;", shown), (q["id"], shown)
+
+
+def test_shared_explanations_fit_the_quiz(monkeypatch, tmp_path):
+    """Every stored explanation belongs to a bank question and has no raw LaTeX."""
+    from pathlib import Path
+    import send_telegram as st
+    ids = {q["id"] for s in st.SUBJECTS
+           for q in json.loads(Path(f"bank/{s}.json").read_text(encoding="utf-8"))["questions"]}
+    for q_id, text in json.loads(st.EXPLANATIONS_PATH.read_text(encoding="utf-8")).items():
+        assert q_id in ids
+        assert st.to_text(text) and "\\" not in st.to_text(text), q_id
