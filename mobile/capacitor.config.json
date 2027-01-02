@@ -1,0 +1,8 @@
+{
+  "appId": "ua.nmtdaily.app",
+  "appName": "NMT Daily",
+  "webDir": "www",
+  "plugins": {
+    "LocalNotifications": { "smallIcon": "ic_stat_cross", "iconColor": "#1F3FD0" }
+  }
+}

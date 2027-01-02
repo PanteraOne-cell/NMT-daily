@@ -26,7 +26,10 @@ scripts/
 bank/{subject}.json       ← question banks (math, ukrainian, history, biology)
 data/sent.json            ← rolling window of last 1200 sent question IDs
 data/explanations.json    ← {question id: explanation}, LaTeX in \( \); shared with the mobile app
+mobile/                   ← Android app (Capacitor, vanilla JS), see mobile/README.md
 ```
+
+`mobile/scripts/build_data.py` imports `clean`, `NEEDS_IMAGE_KW` and `_has_image_options` from `send_telegram.py`, and `SUBJECT_NAMES` from `subjects.py`. Renaming those breaks the app build. New subjects reach the app automatically.
 
 ## Data schema
 
@@ -106,6 +109,7 @@ Failures: a chat or subject that fails does not stop the others; a question reje
 | `check_bank.yml` | `0 6 * * 6` + dispatch | Reports bank stats |
 | `backfill_images.yml` | dispatch only | Fills missing image URLs |
 | `parse_pdf.yml` | dispatch only | Imports PDF exam file |
+| `mobile_apk.yml` | PR / push to main touching `mobile/` + dispatch | Tests and builds the Android APK |
 
 The `send_daily.yml` is also triggered externally via cron-job.org → GitHub dispatch API (see `docs/setup_cronjob.md`).
 
